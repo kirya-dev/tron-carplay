@@ -848,7 +848,7 @@ static void call_down(void)
  * iDrive's Telephone menu, which has no phone in this mode (user 2026-12-03). The URL: the package file
  * carplay.tel-url (one line), else "mobilephone:" (CAR-INPUT(tel-key-url)) */
 #define TEL_UI "/fs/ram3/nbt-cp-ui"
-#define TEL_URL_FILE "/var/opt/hmi/data/rw/NbtAndroidAutoRT/carplay.tel-url"
+#define TEL_URL_FILE "/data1/carplay.tel-url"
 static void ui_if_asked(void)
 {
     char url[96] = "mobilephone:";

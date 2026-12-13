@@ -22,6 +22,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <unistd.h>
+#include <errno.h>
 #include "cp.h"
 #include "cp_a2i.h"
 #include "cp_bplist.h"
@@ -30,7 +31,9 @@
 #include "cp_crypto.h"
 #include "cp_tel.h"
 
-#define RATE 48000
+#define RATE 44100
+#define AUDIO_FIFO "/tmp/carplay/audio.fifo"
+
 #define SOURCE_FILE "/fs/ram3/nbt-aa-source"
 #define PROMPT_REQUEST "/fs/ram3/nbt-aa-prompt"
 #define PROMPT_READY "/fs/ram3/nbt-aa-prompt-ready"
@@ -862,6 +865,46 @@ static void* prompt_thread(void* arg)
     return 0;
 }
 
+static void* fifo_audio_thread(void* arg)
+{
+    short buf[512 * 2];   /* 512 стерео-фреймов = 2048 байт = 11.61 мс при 44100 Гц */
+    int fd = -1;
+    long long next_ms = ms_now();
+    (void)arg;
+    while (!g_audio_stop) {
+        int have_data;
+        pthread_mutex_lock(&g_m);
+        have_data = (g_q[Q_MEDIA].count >= 512) || (g_q[Q_PROMPT].count >= 512);
+        pthread_mutex_unlock(&g_m);
+        if (!have_data) {
+            next_ms = ms_now();
+            sleep_ms(5);
+            continue;
+        }
+        mix_main(buf, 512);
+        if (fd < 0)
+            fd = open(AUDIO_FIFO, O_WRONLY | O_NONBLOCK);
+        if (fd >= 0) {
+            ssize_t w = write(fd, buf, sizeof(buf));
+            if (w < 0 && (errno == EPIPE || errno == EBADF)) {
+                close(fd);
+                fd = -1;
+            }
+        }
+        next_ms += 11;
+        {
+            const long long now = ms_now();
+            if (next_ms > now)
+                sleep_ms((unsigned)(next_ms - now));
+            else if (now - next_ms > 50)
+                next_ms = now;
+        }
+    }
+    if (fd >= 0)
+        close(fd);
+    return 0;
+}
+
 int audio_start(void)
 {
     if (g_running)
@@ -869,27 +912,10 @@ int audio_start(void)
     q_init(&g_q[Q_MEDIA], "media", RATE * 2, RATE / 10);
     q_init(&g_q[Q_PROMPT], "prompts", RATE * 3, RATE / 20);
     callshm_open();
-    if (a2i_load(&g_a2i)) {
-        say("audio: no liba2i_client.so: the streams are taken but not played");
-        return -1;
-    }
-    if (!g_opt.media_out || !g_opt.media_out[0]) {
-        say("audio: no media output");
-        return -1;
-    }
-    snprintf(g_main.endpoint, sizeof(g_main.endpoint), "%s", g_opt.media_out);
-    if (out_open(&g_main))
-        return -1;
     g_audio_stop = 0;
-    if (pthread_create(&g_main_thread, 0, main_thread, 0)) {
-        out_close(&g_main);
+    if (pthread_create(&g_main_thread, 0, fifo_audio_thread, 0))
         return -1;
-    }
-    if (g_opt.prompt_out && g_opt.prompt_out[0]) {
-        snprintf(g_prompt.endpoint, sizeof(g_prompt.endpoint), "%s", g_opt.prompt_out);
-        flag_clear(PROMPT_REQUEST);
-        g_prompt_on = !pthread_create(&g_prompt_thread, 0, prompt_thread, 0);
-    }
+    say("audio: PCM 44100 Hz stereo -> %s", AUDIO_FIFO);
     g_running = 1;
     return 0;
 }
@@ -901,8 +927,5 @@ void audio_stop(void)
         return;
     g_audio_stop = 1;
     pthread_join(g_main_thread, 0);
-    if (g_prompt_on)
-        pthread_join(g_prompt_thread, 0);
-    out_close(&g_main);
     g_running = 0;
 }

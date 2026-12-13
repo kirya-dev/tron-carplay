@@ -436,6 +436,7 @@ static void carplay_start(struct link* l)
     say("%s: CarPlayStartSession: [%s]:%u, %s%s", l->name, cp->address, cp->port, cp->mac,
         cp->wireless ? ", over Wi-Fi" : "");
     csm_send(l, 0x4301, b, at);
+
     l->carplay_sent++;
     cp_reached(STOP_IAP2);
 }

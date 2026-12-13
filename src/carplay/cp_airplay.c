@@ -454,6 +454,36 @@ static const unsigned char PHONE_DESCRIPTOR[] = {
     0x09, 0xb7, 0x09, 0xb8, 0x09, 0xb9, 0x09, 0xba, 0x09, 0xbb, 0x05, 0x07, 0x09, 0x2a, 0x75, 0x08, 0x95, 0x01,
     0x81, 0x00, 0xc0};
 
+static const unsigned char TOUCH_DESCRIPTOR[] = {
+    0x05, 0x0d,             /* Usage Page (Digitizers) */
+    0x09, 0x04,             /* Usage (Touch Screen) */
+    0xa1, 0x01,             /* Collection (Application) */
+    0x09, 0x22,             /*   Usage (Finger) */
+    0xa1, 0x02,             /*   Collection (Logical) */
+    0x09, 0x42,             /*     Usage (Tip Switch) */
+    0x15, 0x00,             /*     Logical Minimum (0) */
+    0x25, 0x01,             /*     Logical Maximum (1) */
+    0x75, 0x01,             /*     Report Size (1) */
+    0x95, 0x01,             /*     Report Count (1) */
+    0x81, 0x02,             /*     Input (Data, Var, Abs) */
+    0x75, 0x07,             /*     Report Size (7) */
+    0x95, 0x01,             /*     Report Count (1) */
+    0x81, 0x03,             /*     Input (Const, Var, Abs) */
+    0x05, 0x01,             /*     Usage Page (Generic Desktop) */
+    0x09, 0x30,             /*     Usage (X) */
+    0x15, 0x00,             /*     Logical Minimum (0) */
+    0x26, 0xff, 0x04,       /*     Logical Maximum (1279) */
+    0x75, 0x10,             /*     Report Size (16) */
+    0x95, 0x01,             /*     Report Count (1) */
+    0x81, 0x02,             /*     Input (Data, Var, Abs) */
+    0x09, 0x31,             /*     Usage (Y) */
+    0x15, 0x00,             /*     Logical Minimum (0) */
+    0x26, 0xcf, 0x02,       /*     Logical Maximum (719) */
+    0x81, 0x02,             /*     Input (Data, Var, Abs) */
+    0xc0,                   /*   End Collection */
+    0xc0                    /* End Collection */
+};
+
 static struct bp* resource(int id)
 {
     struct bp* r = bp_dict();
@@ -721,16 +751,16 @@ static void oem_icon(struct bp* d)
 {
     static unsigned char* png;
     static unsigned png_n, w, h;
-    char label[64] = "BMW";
+    char label[64] = "Honda";
     struct bp *icons, *icon;
     int n = file_read(OEM_DIR "carplay.oem-label", label, sizeof(label) - 1);
     if (n > 0) {
         label[n] = 0;
         label[strcspn(label, "\r\n")] = 0;
         if (!label[0])
-            strcpy(label, "BMW");
+            strcpy(label, "Honda");
     } else
-        strcpy(label, "BMW");
+        strcpy(label, "Honda");
     if (!png) {
         unsigned char* f = (unsigned char*)malloc(200 * 1024);
         n = f ? file_read(OEM_DIR "carplay.oem-icon.png", f, 200 * 1024) : -1;
@@ -782,7 +812,7 @@ static struct bp* info_plist(void)
     bp_set(d, "features", bp_uint(FEATURES));
     bp_set(d, "statusFlags", bp_int(4));
     bp_set(d, "model", bp_str("NBT"));
-    bp_set(d, "manufacturer", bp_str("BMW"));
+    bp_set(d, "manufacturer", bp_str("HONDA"));
     bp_set(d, "deviceID", bp_str(DEVICE_ID));
     list = bp_set(d, "bluetoothIDs", bp_array());
     bp_add(list, bp_str(BT_ID));
@@ -793,7 +823,7 @@ static struct bp* info_plist(void)
          * leaves it, and whether wireless CarPlay still finds the bridge board afterwards. The package file
          * carplay.no-car-btid leaves it out. 2026-12-03, not car-tested. */
         char own[24];
-        const int use = tel_mode() && access("/var/opt/hmi/data/rw/NbtAndroidAutoRT/carplay.no-car-btid", F_OK) != 0;
+        const int use = tel_mode() && access("/data1/carplay.no-car-btid", F_OK) != 0;
         int n = use ? file_read("/fs/ram3/nbt-bt-own-addr", own, sizeof(own) - 1) : 0;
         if (use && n < 17)   /* not read yet this boot (car 2026-12-03: /info can come first): the one kept before */
             n = file_read("/var/opt/hmi/data/rw/NbtAndroidAutoRT/bt-own-addr", own, sizeof(own) - 1);
@@ -806,7 +836,7 @@ static struct bp* info_plist(void)
         } else if (tel_mode())
             say("airplay: /info bluetoothIDs: %s only (the car's own address not read yet)", BT_ID);
     }
-    bp_set(d, "name", bp_str("BMW NBT"));
+    bp_set(d, "name", bp_str("HONDA"));
     bp_set(d, "rightHandDrive", bp_bool(g_opt.right_hand_drive));   /* the dock on the driver's side (2026-12-03) */
     bp_set(d, "keepAliveLowPower", bp_bool(0));
     bp_set(d, "keepAliveSendStatsAsBody", bp_bool(0));
@@ -859,7 +889,7 @@ static struct bp* info_plist(void)
     /* features: knobs (0x02), no touch; primary input: the knob (3; 1 = touch screen, 2 = touch pad: a guess from
      * Apple's AirPlay constants, xcertplay only uses 1) */
     bp_set(disp, "features", bp_int(0x02));
-    bp_set(disp, "primaryInputDevice", bp_int(3));
+    bp_set(disp, "primaryInputDevice", bp_int(1));  /* 1 = touch screen, 3 - KNOB */
     list = bp_set(disp, "viewAreas", bp_array());
     area = bp_add(list, bp_dict());
     bp_set(area, "viewAreaIndex", bp_int(0));
@@ -887,6 +917,7 @@ static struct bp* info_plist(void)
     bp_add(list, hid_device(HID_KNOB, "BMW iDrive Controller", KNOB_DESCRIPTOR, sizeof(KNOB_DESCRIPTOR)));
     bp_add(list, hid_device(HID_MEDIA, "BMW Media Keys", MEDIA_DESCRIPTOR, sizeof(MEDIA_DESCRIPTOR)));
     bp_add(list, hid_device(HID_PHONE, "BMW Telephony", PHONE_DESCRIPTOR, sizeof(PHONE_DESCRIPTOR)));
+    bp_add(list, hid_device(HID_TOUCH, "Honda Touch Screen", TOUCH_DESCRIPTOR, sizeof(TOUCH_DESCRIPTOR)));
     oem_icon(d);
     return d;
 }

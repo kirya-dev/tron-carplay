@@ -1,4 +1,4 @@
-/* nbt_carplay: wired CarPlay on the NBT, one iPhone session (started by native_service when an iPhone is plugged in;
+/* tron_carplay: wired CarPlay on the Panasonic uiTron, one iPhone session (started by native_service when an iPhone is plugged in;
  * docs/CARPLAY.md).
  * SPDX-License-Identifier: GPL-3.0-only
  * Copyright (C) 2026 Valentin Radu
@@ -22,7 +22,7 @@
  * the screen stream is silent for 10 s (the iPhone went out of range: its connections just go quiet); native_service
  * starts the next run and the board reconnects when the iPhone is back.
  *
- * usage: nbt_carplay [--wireless] [--stop-after usb|iap2|net|airplay|video [--seconds N]] [--pcap FILE] [--dump FILE]
+ * usage: tron_carplay [--wireless] [--stop-after usb|iap2|net|airplay|video [--seconds N]] [--pcap FILE] [--dump FILE]
  *                    [--audio-dump DIR] [--no-audio] [--no-mic] [--fps N] [--knob-invert] [--state DIR]
  *                    [--fifo PATH|none] [--input PATH]
  *   --stop-after   end N seconds (default 15) after that step worked: usb = configuration and pipes, iap2 =
@@ -58,7 +58,7 @@ void cp_reached(int step)
 {
     if (g_opt.stop_after == step && !g_reached_at) {
         g_reached_at = ms_now();
-        say("nbt_carplay: step reached; ending in %d s (--stop-after)", g_opt.seconds);
+        say("tron_carplay: step reached; ending in %d s (--stop-after)", g_opt.seconds);
     }
 }
 
@@ -69,14 +69,17 @@ static void* watch(void* arg)
     (void)arg;
     while (!g_stop) {
         if (g_reached_at && ms_now() - g_reached_at >= g_opt.seconds * 1000LL) {
-            say("nbt_carplay: --stop-after: done");
+            say("tron_carplay: --stop-after: done");
             g_stop = 1;
         }
         if (usb_gone())
+        {
+            say("tron_carplay: usb_gone() = 1");
             g_stop = 1;
+        }
         if (g_opt.wireless && g_relay_up && airplay_active() && screen_last_message() &&
             ms_now() - screen_last_message() > 10000) {   /* over Wi-Fi a vanished iPhone closes nothing */
-            say("nbt_carplay: nothing from the iPhone for 10 s (out of range?): session over");
+            say("tron_carplay: nothing from the iPhone for 10 s (out of range?): session over");
             g_stop = 1;
         }
         if (g_opt.wireless && g_relay_up) {   /* the session is over 5 s after the AirPlay session ended */
@@ -86,7 +89,7 @@ static void* watch(void* arg)
             } else if (seen && !idle_since)
                 idle_since = ms_now();
             else if (seen && ms_now() - idle_since > 5000) {
-                say("nbt_carplay: the AirPlay session is over");
+                say("tron_carplay: the AirPlay session is over");
                 g_stop = 1;
             }
         }
@@ -350,19 +353,45 @@ static int wireless(struct iap2_carplay* cp)
     return 0;
 }
 
-static int carkit_write(void* ctx, const unsigned char* b, unsigned n)
+static int dev_iap2_write(void *ctx, const unsigned char *b, unsigned n)
 {
-    return stream_write((struct stream*)ctx, b, n);
+    struct usb *u = (struct usb *)ctx;
+    unsigned sent = 0;
+    while (sent < n) {
+        unsigned actual = 0;
+        unsigned chunk = n - sent;
+        if (chunk > 512)
+            chunk = 512;
+        int rc = usb_xfer(&u->mux_out, (void *)(b + sent), chunk, 2000, &actual);
+        if (rc != 0 || actual == 0) {
+            say("iap2 io TX: err sent=%u/%u rc=%d", sent, n, rc);
+            return -1;
+        }
+        sent += actual;
+    }
+    // say("iap2 io TX: req=%u sent=%u rc=0 first=%02x %02x",
+    //     n, sent, n > 0 ? b[0] : 0, n > 1 ? b[1] : 0);
+    return 0;
 }
 
-static int carkit_read(void* ctx, unsigned char* b, unsigned n, unsigned ms)
+
+static int dev_iap2_read(void *ctx, unsigned char *b, unsigned n, unsigned ms)
 {
-    return stream_read_some((struct stream*)ctx, b, n, ms);
+    struct usb *u = (struct usb *)ctx;
+    unsigned actual = 0;
+    int rc = usb_xfer(&u->mux_in, b, n, ms, &actual);
+    if (rc == ETIMEDOUT)
+        return 0;
+    if (rc != 0) {
+        // say("iap2 io RX: err rc=%d", rc);
+        return 251;
+    }
+    return (int)actual;
 }
 
 static int usage(void)
 {
-    fprintf(stderr, "usage: nbt_carplay [--wireless] [--stop-after usb|iap2|net|airplay|video [--seconds N]] [--pcap FILE] "
+    fprintf(stderr, "usage: tron_carplay [--wireless] [--stop-after usb|iap2|net|airplay|video [--seconds N]] [--pcap FILE] "
                     "[--dump FILE] [--audio-dump DIR] [--no-audio] [--no-mic] [--fps N] [--knob-invert] "
                     "[--state DIR] [--fifo PATH|none] [--input PATH]\n");
     return 2;
@@ -370,22 +399,23 @@ static int usage(void)
 
 int main(int argc, char** argv)
 {
+    say("tron_carplay: started. built %s %s", __DATE__, __TIME__);
+
     static const char* steps[] = {"", "usb", "iap2", "net", "airplay", "video"};
     struct iap2_carplay cp;
-    struct stream* carkit;
     char mac[20];
     pthread_t t;
     int i, r;
     setvbuf(stdout, 0, _IOLBF, 0);
     g_opt.width = 1280;
-    g_opt.height = 480;
-    g_opt.fps = 60;
-    g_opt.width_mm = 243;   /* 10.25 inch, 8:3 */
-    g_opt.height_mm = 91;
+    g_opt.height = 720;
+    g_opt.fps = 30;
+    g_opt.width_mm = 235;
+    g_opt.height_mm = 132;
     g_opt.seconds = 15;
-    g_opt.state_dir = "/var/opt/hmi/data/rw/NbtAndroidAutoRT/carplay";
-    g_opt.fifo = "/fs/ram3/nbt-aa-native/annexb.fifo";
-    g_opt.input = "/fs/ram3/nbt-aa-native/input.fifo";
+    g_opt.state_dir = "/data1/carplay";
+    g_opt.fifo = "/tmp/carplay/annexb.fifo";
+    g_opt.input = "/tmp/carplay/input.fifo";
     g_opt.audio = g_opt.mic = 1;
     g_opt.media_out = getenv("NBT_AA_MEDIA_OUT") ? getenv("NBT_AA_MEDIA_OUT") : "input_stereo_1";
     g_opt.prompt_out = getenv("NBT_AA_PROMPT_OUT");
@@ -394,7 +424,7 @@ int main(int argc, char** argv)
     g_opt.right_hand_drive = getenv("NBT_DRIVE_SIDE") && !strcmp(getenv("NBT_DRIVE_SIDE"), "right");
     /* "Prefer rounded corners" (iDrive's Advanced page, 2026-12-03): read once per run, so it applies at the next
      * connection (cp_airplay.c, info_plist) */
-    g_opt.rounded = access("/var/opt/hmi/data/rw/NbtAndroidAutoRT/carplay.rounded", F_OK) == 0;
+    g_opt.rounded = access("/data1/carplay.rounded", F_OK) == 0;
     for (i = 1; i < argc; ++i) {
         const char* a = argv[i];
         const char* v = i + 1 < argc ? argv[i + 1] : 0;
@@ -450,16 +480,16 @@ int main(int argc, char** argv)
     signal(SIGTERM, stopped);
     signal(SIGINT, stopped);
     signal(SIGPIPE, SIG_IGN);
-    say("nbt_carplay: %dx%d at %d fps, state in %s%s%s%s", g_opt.width, g_opt.height, g_opt.fps, g_opt.state_dir,
+    say("tron_carplay: %dx%d at %d fps, state in %s%s%s%s", g_opt.width, g_opt.height, g_opt.fps, g_opt.state_dir,
         g_opt.wireless ? ", wireless" : "", g_opt.stop_after ? ", stop after " : "",
         g_opt.stop_after ? steps[g_opt.stop_after] : "");
     tel_init();   /* "Maintain Bluetooth" unticked: the CarPlay-only call mode (cp_tel.c); after the options (--wireless) */
     if (cp_random_init() || psa_crypto_init() != PSA_SUCCESS) {
-        say("nbt_carplay: no random numbers");
+        say("tron_carplay: no random numbers");
         return 1;
     }
     if (acp_open()) {
-        say("nbt_carplay: the authentication chip does not answer");
+        say("tron_carplay: the authentication chip does not answer");
         return 1;
     }
     airplay_identity();
@@ -495,16 +525,14 @@ int main(int argc, char** argv)
         r = g_stop ? 1 : wireless(&cp);
         g_stop = 1;
         net_close(g_relay.s);
-    } else if (!g_stop && !carkit_connect(&g_usb, &carkit)) {
-        struct iap2_io io = {carkit_write, carkit_read, 0};
-        io.ctx = carkit;
+    } else if (!g_stop) {
+        struct iap2_io io = { dev_iap2_write, dev_iap2_read, &g_usb };
         r = iap2_run(&io, &cp, IAP2_WIRED);
     }
     g_stop = 1;
-    carkit_close();
     tel_stop();
     audio_stop();
     usb_close(&g_usb);
-    say("nbt_carplay: over");
-    return r ? 1 : 0;
+    say("tron_carplay: over");
+    return r;
 }

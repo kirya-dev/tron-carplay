@@ -3,6 +3,7 @@
 /.local/
 /local.7z
 /build/
+/deps/
 
 # Keys and host pinning
 *.pem

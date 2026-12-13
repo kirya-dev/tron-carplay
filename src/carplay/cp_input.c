@@ -40,6 +40,17 @@ static void knob(int x, int y, int wheel)
     airplay_hid(HID_KNOB, r, 4);
 }
 
+static void touch(int down, int x, int y)
+{
+    unsigned char r[5];
+    r[0] = (unsigned char)(down ? 1 : 0);
+    r[1] = (unsigned char)(x & 0xff);
+    r[2] = (unsigned char)((x >> 8) & 0xff);
+    r[3] = (unsigned char)(y & 0xff);
+    r[4] = (unsigned char)((y >> 8) & 0xff);
+    airplay_hid(HID_TOUCH, r, 5);
+}
+
 static void media(unsigned code)
 {
     unsigned char r = (unsigned char)code;
@@ -64,6 +75,12 @@ static void phone(unsigned code)
 
 static void line(const char* l)
 {
+    int down, x, y;
+    if (sscanf(l, "touch %d %d %d", &down, &x, &y) == 3) {
+        touch(down, x, y);
+        return;
+    }
+
     unsigned code;
     int value;
     if (sscanf(l, "R %u %d", &code, &value) == 2) {
@@ -146,7 +163,7 @@ static void line(const char* l)
     case 65538:   /* NAVIGATION (nbt_knob, "NAV to CarPlay / Android Auto"): the navigation app, requestUI maps: */
         if (value) {
             char url[96] = "maps:", b[96];
-            const int k = file_read("/var/opt/hmi/data/rw/NbtAndroidAutoRT/carplay.nav-url", b, sizeof(b) - 1);
+            const int k = file_read("/data1/carplay.nav-url", b, sizeof(b) - 1);
             if (k > 0) {
                 b[k] = 0;
                 b[strcspn(b, "\r\n")] = 0;

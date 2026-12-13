@@ -152,6 +152,7 @@ void airplay_wireless(const struct iap2_carplay* cp);   /* wireless: the iAP2 tu
 #define HID_KNOB 0x2a2a2a2bu
 #define HID_MEDIA 0x2a2a2a2cu
 #define HID_PHONE 0x2a2a2a2du
+#define HID_TOUCH 0x2a2a2a2eu
 
 /* cp_iap2.c: Status of the latest CallStateUpdate (0 none / disconnected, 2 ringing, 4 active, ...) */
 extern volatile int g_call_status;
