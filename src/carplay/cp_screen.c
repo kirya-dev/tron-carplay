@@ -27,12 +27,14 @@
 #include "cp.h"
 #include "cp_crypto.h"
 
+#include "..\carlife_shim\carlife_shim.h"
+
 static pthread_mutex_t g_m = PTHREAD_MUTEX_INITIALIZER;
 static pthread_t g_thread;
 static int g_on, g_listen = -1, g_conn = -1;
 static volatile int g_closing;
 static volatile long long g_last_message;
-static int g_paused, g_wait_key;
+static int g_hidden, g_paused, g_wait_key;
 static long long g_hidden_since, g_hidden_check, g_key_asked;
 static unsigned char g_key[32];
 static int g_fifo = -1;
@@ -41,50 +43,13 @@ static unsigned char g_params[4096];   /* SPS and PPS in Annex B */
 static unsigned g_params_n, g_nal_len = 4;
 static unsigned long long g_frames;
 
-static long long g_fifo_retry;
 
-static int fifo_write(const unsigned char* b, unsigned n)
+static int fifo_write(const unsigned char *b, unsigned n)
 {
     if (g_dump)
         fwrite(b, 1, n, g_dump);
-    if (!g_opt.fifo || !g_opt.fifo[0])
-        return 0;
-    if (g_fifo < 0) {
-        if (ms_now() < g_fifo_retry)
-            return -1;
-        /* not blocking while nobody reads (no nbt_decoder: frames dropped, tried again every second) */
-        g_fifo = open(g_opt.fifo, O_WRONLY | O_NONBLOCK);
-        if (g_fifo < 0) {
-            if (!g_fifo_retry)
-                say("screen: %s: %s (frames dropped until the decoder reads it)", g_opt.fifo, strerror(errno));
-            g_fifo_retry = ms_now() + 1000;
-            return -1;
-        }
-        fcntl(g_fifo, F_SETFL, fcntl(g_fifo, F_GETFL) & ~O_NONBLOCK);
-        g_fifo_retry = 0;
-        say("screen: writing into %s", g_opt.fifo);
-        if (g_params_n && b != g_params) {   /* a decoder that comes late: parameters, and a key frame soon */
-            const unsigned char* keep = g_params;
-            if (write(g_fifo, keep, g_params_n) < 0) {
-            }
-            airplay_key_frame();
-        }
-    }
-    while (n) {
-        const ssize_t w = write(g_fifo, b, n);
-        if (w < 0) {
-            if (errno == EINTR)
-                continue;
-            say("screen: FIFO: %s (the decoder went away)", strerror(errno));
-            close(g_fifo);
-            g_fifo = -1;
-            g_fifo_retry = ms_now() + 1000;
-            return -1;
-        }
-        b += w;
-        n -= (unsigned)w;
-    }
-    return 0;
+
+    return carlife_shim_video_write(b, n);
 }
 
 /* with pause_hidden: 1 while the page has not been on screen for 0.5 s; back on screen, g_wait_key until a key frame */
@@ -94,7 +59,7 @@ static int screen_paused(void)
     if (!g_opt.pause_hidden || now - g_hidden_check < 200)
         return g_paused;
     g_hidden_check = now;
-    if (access("/fs/ram3/nbt-aa-hidden", F_OK) == 0) {
+    if (g_hidden) {
         if (!g_hidden_since)
             g_hidden_since = now;
         if (!g_paused && now - g_hidden_since >= 500) {
@@ -351,6 +316,7 @@ int screen_open(const unsigned char key[32], unsigned short* port)
     g_last_message = 0;
     g_params_n = 0;
     g_nal_len = 4;
+    carlife_shim_video_open();
     if (pthread_create(&g_thread, 0, screen_thread, 0)) {
         net_close(g_listen);
         g_listen = -1;
@@ -366,6 +332,7 @@ void screen_close(void)
         return;
     g_closing = 1;
     pthread_join(g_thread, 0);
+    carlife_shim_video_stop();
     g_on = 0;
     g_last_message = 0;   /* no screen stream: nothing to watch */
     net_close(g_listen);
@@ -376,4 +343,9 @@ void screen_close(void)
     }
     if (g_dump)
         fflush(g_dump);
+}
+
+void carplay_screen_mode(int mode)
+{
+    g_hidden = 1 - mode;
 }

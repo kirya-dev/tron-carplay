@@ -202,8 +202,4 @@ void mic_start(const struct net_addr* to, const unsigned char key[32], int codec
 void mic_stop(void);
 int mic_capture_open(void);   /* our own capture is open (cp_tel.c: the microphone is not down yet) */
 
-/* ---- cp_input.c: nbt_knob's key lines ---- */
-
-void input_start(void);
-
 #endif

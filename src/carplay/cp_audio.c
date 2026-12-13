@@ -31,8 +31,9 @@
 #include "cp_crypto.h"
 #include "cp_tel.h"
 
+#include "..\carlife_shim\carlife_shim.h"
+
 #define RATE 44100
-#define AUDIO_FIFO "/tmp/carplay/audio.fifo"
 
 #define SOURCE_FILE "/fs/ram3/nbt-aa-source"
 #define PROMPT_REQUEST "/fs/ram3/nbt-aa-prompt"
@@ -242,6 +243,8 @@ void audio_set_playing(int playing)
     else if (g_quiet.on == QUIET_PAUSE && playing && g_quiet.saw_paused)
         quiet_end("playing again");
     pthread_mutex_unlock(&g_m);
+
+    carlife_shim_audio_focus_set(playing);
 }
 
 /* with g_m held: whether arriving media is ignored now */
@@ -631,53 +634,11 @@ struct out {
     long long last_write, package_ms;
 };
 
-static struct a2i g_a2i;
-static struct out g_main = {"main", "", 0, 0, 0, 0}, g_prompt = {"prompt", "", 0, 0, 0, 0};
-static pthread_t g_main_thread, g_prompt_thread;
-static int g_running, g_prompt_on;
+static pthread_t g_main_thread;
+static int g_running;
 static volatile int g_audio_stop;
-static int g_elsewhere, g_ready;   /* prompts to the prompt output / b8 is built; under g_m */
+static int g_elsewhere;   /* prompts to the prompt output / b8 is built; under g_m */
 static double g_duck = 1.0;
-
-static int out_open(struct out* o)
-{
-    struct a2i_config c;
-    int r;
-    memset(&c, 0, sizeof(c));
-    c.magic = 0x02000000;
-    c.direction = 0;
-    c.one = 1;
-    c.buffers = 3;
-    c.buffer_bytes = 4096;
-    c.channels = 2;
-    c.bytes_per_sample = 2;
-    c.rate = RATE;
-    c.endpoint = o->endpoint;
-    c.interleaved = 1;
-    c.cookie = 0x05555555;
-    c.timeout_ms = 2000;
-    o->h = 0;
-    o->primed = 0;
-    o->last_write = 0;
-    r = g_a2i.open(&o->h, &c);
-    if (r || !o->h) {
-        say("audio: %s output %s: open failed (%d %s)", o->name, o->endpoint, r, g_a2i.error ? g_a2i.error(r) : "");
-        o->h = 0;
-        return -1;
-    }
-    o->package_ms = 4096 / 4 * 1000 / RATE;
-    say("audio: %s output %s open", o->name, o->endpoint);
-    return 0;
-}
-
-static void out_close(struct out* o)
-{
-    if (o->h) {
-        g_a2i.close(&o->h);
-        o->h = 0;
-        say("audio: %s output closed", o->name);
-    }
-}
 
 static void clamp(int* v)
 {
@@ -709,168 +670,12 @@ static void mix_main(short* o, unsigned frames)
     pthread_mutex_unlock(&g_m);
 }
 
-static void mix_prompt(short* o, unsigned frames)
-{
-    unsigned i;
-    pthread_mutex_lock(&g_m);
-    for (i = 0; i < frames; ++i) {
-        int l = 0, r = 0;
-        if (g_elsewhere && g_ready)
-            q_take(&g_q[Q_PROMPT], &l, &r);
-        o[2 * i] = (short)l;
-        o[2 * i + 1] = (short)r;
-    }
-    pthread_mutex_unlock(&g_m);
-}
-
-/* one buffer: wait until the input wants it, fill, hand it over; 0 = nothing done */
-static int pump(struct out* o, void (*fill)(short*, unsigned))
-{
-    void* b = 0;
-    size_t size = 0;
-    int r;
-    if (o->primed >= 2) {
-        const long long due = o->last_write + o->package_ms - 2, now = ms_now();
-        if (due - now > 1) {
-            sleep_ms((unsigned)(due - now));
-            return 0;
-        }
-        if (g_a2i.notification(o->h) != 0) {
-            sleep_ms(1);
-            return 0;
-        }
-    }
-    r = g_a2i.buffer(o->h, &b, &size);
-    if (r || !b || !size) {
-        sleep_ms(2);
-        return 0;
-    }
-    fill((short*)b, (unsigned)(size / 4));
-    r = g_a2i.write(o->h, b, size, 0);
-    if (r) {
-        say("audio: %s output: write failed (%d)", o->name, r);
-        sleep_ms(20);
-        return 0;
-    }
-    ++o->primed;
-    o->last_write = ms_now();
-    return 1;
-}
-
-static void raise_priority(void)
-{
-    struct sched_param p;
-    int policy;
-    pthread_getschedparam(pthread_self(), &policy, &p);
-    p.sched_priority = 21;   /* above the normal applications, as aa_media_out */
-    pthread_setschedparam(pthread_self(), SCHED_RR, &p);
-}
-
-static void* main_thread(void* arg)
-{
-    long long next = ms_now() + 30000;
-    (void)arg;
-    raise_priority();
-    while (!g_audio_stop) {
-        pump(&g_main, mix_main);
-        if (ms_now() >= next) {
-            int i;
-            next = ms_now() + 30000;
-            pthread_mutex_lock(&g_m);
-            for (i = 0; i < Q_N; ++i)
-                if (g_q[i].in)
-                    say("audio: %s: in %llu out %llu queued %u dry %llu dropped %llu frames", g_q[i].name,
-                        g_q[i].in, g_q[i].out, g_q[i].count, g_q[i].dry, g_q[i].dropped);
-            pthread_mutex_unlock(&g_m);
-        }
-    }
-    return 0;
-}
-
-/* the car's main source from nbt_knob: -1 unknown, -2 none */
-static int car_source(void)
-{
-    char b[16];
-    const int n = file_read(SOURCE_FILE, b, sizeof(b) - 1);
-    if (n <= 0)
-        return -1;
-    b[n] = 0;
-    if (!strncmp(b, "none", 4))
-        return -2;
-    return (int)strtoul(b, 0, 16);
-}
-
-static void* prompt_thread(void* arg)
-{
-    int requested = 0, gave_up = 0;
-    long long requested_at = 0, last_prompt = 0, next = 0;
-    (void)arg;
-    raise_priority();
-    while (!g_audio_stop) {
-        const long long now = ms_now();
-        if (now >= next) {
-            const int src = car_source();
-            const int ours = src == -1 || src == (int)g_opt.aux_source;
-            int pending, want;
-            next = now + 50;
-            pthread_mutex_lock(&g_m);
-            pending = g_q[Q_PROMPT].count || now - g_q[Q_PROMPT].last_in < 300;
-            if (pending)
-                last_prompt = now;
-            if (!pending && !requested && now - last_prompt >= 800) {
-                g_elsewhere = !ours;   /* decided between prompts only */
-                gave_up = 0;
-            }
-            want = g_elsewhere && !gave_up && (pending || now - last_prompt < 800);
-            pthread_mutex_unlock(&g_m);
-            if (want && !requested) {
-                flag_set(PROMPT_REQUEST, 0);
-                requested = 1;
-                requested_at = now;
-                say("audio: prompt while source %02x plays: b8 requested", src < 0 ? 0xff : src);
-                if (!g_prompt.h)
-                    out_open(&g_prompt);
-            }
-            if (requested) {
-                const int ready = access(PROMPT_READY, F_OK) == 0;
-                pthread_mutex_lock(&g_m);
-                if (ready && !g_ready)
-                    say("audio: b8 built after %lld ms", now - requested_at);
-                g_ready = ready && g_prompt.h;
-                if (!ready && now - requested_at > 2500 && !gave_up) {
-                    gave_up = 1;
-                    g_elsewhere = 0;
-                    say("audio: b8 not built within 2.5 s: prompts on the main output");
-                }
-                pthread_mutex_unlock(&g_m);
-            }
-            if (requested && !want) {
-                flag_clear(PROMPT_REQUEST);
-                requested = 0;
-                pthread_mutex_lock(&g_m);
-                g_ready = 0;
-                pthread_mutex_unlock(&g_m);
-                out_close(&g_prompt);
-                say("audio: prompt over, b8 released");
-            }
-        }
-        if (g_prompt.h)
-            pump(&g_prompt, mix_prompt);
-        else
-            sleep_ms(20);
-    }
-    if (requested)
-        flag_clear(PROMPT_REQUEST);
-    out_close(&g_prompt);
-    return 0;
-}
-
 static void* fifo_audio_thread(void* arg)
 {
     short buf[512 * 2];   /* 512 стерео-фреймов = 2048 байт = 11.61 мс при 44100 Гц */
-    int fd = -1;
     long long next_ms = ms_now();
     (void)arg;
+
     while (!g_audio_stop) {
         int have_data;
         pthread_mutex_lock(&g_m);
@@ -881,16 +686,10 @@ static void* fifo_audio_thread(void* arg)
             sleep_ms(5);
             continue;
         }
+
         mix_main(buf, 512);
-        if (fd < 0)
-            fd = open(AUDIO_FIFO, O_WRONLY | O_NONBLOCK);
-        if (fd >= 0) {
-            ssize_t w = write(fd, buf, sizeof(buf));
-            if (w < 0 && (errno == EPIPE || errno == EBADF)) {
-                close(fd);
-                fd = -1;
-            }
-        }
+        carlife_shim_audio_write(buf, sizeof(buf));
+
         next_ms += 11;
         {
             const long long now = ms_now();
@@ -900,8 +699,6 @@ static void* fifo_audio_thread(void* arg)
                 next_ms = now;
         }
     }
-    if (fd >= 0)
-        close(fd);
     return 0;
 }
 
@@ -915,7 +712,7 @@ int audio_start(void)
     g_audio_stop = 0;
     if (pthread_create(&g_main_thread, 0, fifo_audio_thread, 0))
         return -1;
-    say("audio: PCM 44100 Hz stereo -> %s", AUDIO_FIFO);
+    say("audio: PCM 44100 Hz stereo");
     g_running = 1;
     return 0;
 }
@@ -927,5 +724,6 @@ void audio_stop(void)
         return;
     g_audio_stop = 1;
     pthread_join(g_main_thread, 0);
+    carlife_shim_audio_focus_set(0);
     g_running = 0;
 }

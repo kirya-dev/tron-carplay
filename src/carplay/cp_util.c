@@ -251,16 +251,16 @@ int state_write(const char* name, const void* data, unsigned n)
 
 void flag_set(const char* path, const char* text)
 {
-    FILE* f = fopen(path, "w");
-    if (!f)
-        return;
-    if (text)
-        fputs(text, f);
-    fclose(f);
-    chmod(path, 0644);
+    // FILE* f = fopen(path, "w");
+    // if (!f)
+    //     return;
+    // if (text)
+    //     fputs(text, f);
+    // fclose(f);
+    // chmod(path, 0644);
 }
 
 void flag_clear(const char* path)
 {
-    unlink(path);
+    // unlink(path);
 }

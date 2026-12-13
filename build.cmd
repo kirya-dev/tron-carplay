@@ -3,6 +3,7 @@ setlocal EnableDelayedExpansion
 
 set "CC=arm-linux-gnueabihf-gcc"
 set "AR=arm-linux-gnueabihf-ar"
+set "CXX=arm-linux-gnueabihf-g++"
 
 
 mkdir "deps" 2>nul
@@ -24,13 +25,20 @@ if not exist "monocypher\src\monocypher.h" (
 if not exist "opus\include\opus.h" (
   git clone --depth 1 --branch v1.5.2 https://github.com/xiph/opus
 )
+if not exist "nbt-aad\.git" (
+  git clone --depth 1 --branch v1.9.132 https://github.com/Sq00ky/Supra-iDrive6-Android-Auto nbt-aad
+)
 
+
+REM IMPORTANT: Use -O1 -fno-strict-aliasing for Mbed TLS v3.6.2 on GCC 4.8.3 (Linaro 2013.10).
+REM Higher optimization (-O2) with strict-aliasing breaks 64-bit GHASH/AES-GCM shifts on ARMv7,
+REM causing BoringSSL on the phone to fail with BAD_DECRYPT / BAD_RECORD_MAC on TLS Finished.
 if not exist "libmbed.a" (
   echo Building mbedtls...
   set "MBED_OBJS="
   for %%F in ("mbedtls\library\*.c") do (
     set "OBJ=obj-mbedtls\%%~nF.o"
-    %CC% -O2 -march=armv7-a -std=gnu99 ^
+    %CC% -O1 -fno-strict-aliasing -march=armv7-a -std=gnu99 ^
       -I"mbedtls\include" ^
       -I"mbedtls\library" ^
       -c "%%F" -o "!OBJ!"
@@ -92,37 +100,92 @@ if not exist "libopus.a" (
 )
 
 
+if not exist "libnbtaad.a" (
+  echo Building nbt-aad...
+  if not exist "obj-nbtaad" mkdir "obj-nbtaad"
+  copy /y "..\src\android_auto\aa_cryptor.hpp" "nbt-aad\milestone-7\src\aa_cryptor.hpp" >nul
 
-echo Build tron_carplay..
-cd /d "..\src\carplay"
+  set "AAD_CFLAGS=-O2 -march=armv7-a -std=c++11 -w -I..\src\android_auto -Inbt-aad\milestone-7\include -Inbt-aad\milestone-7\src -Imbedtls\include"
+
+  for %%F in (
+    "nbt-aad\milestone-7\src\aa_session.cpp"
+    "nbt-aad\milestone-7\src\sdr_builder.cpp"
+    "nbt-aad\milestone-7\src\usb_accessory.cpp"
+    "nbt-aad\milestone-7\src\usb_direct.cpp"
+    "nbt-aad\milestone-7\src\compat_stdcxx.cpp"
+    "nbt-aad\milestone-7\src\audio\audio_acks.cpp"
+    "..\src\android_auto\aa_cryptor_mbedtls.cpp"
+  ) do (
+    echo Compiling %%~nxF...
+    "%CXX%" !AAD_CFLAGS! -c "%%~F" -o "obj-nbtaad\%%~nF.o" || (pause & exit /b 1)
+  )
+
+  "%AR%" rcs libnbtaad.a obj-nbtaad\*.o || (pause & exit /b 1)
+)
+
+
+if not exist "libtron_aa.a" (
+  echo Building tron_aa...
+  if not exist "obj-tron-aa" mkdir "obj-tron-aa"
+  "%CXX%" -O2 -march=armv7-a -Wall -std=c++11 ^
+    -I"..\src\android_auto" ^
+    -I"..\src\carlife_shim" ^
+    -I"nbt-aad\milestone-7\include" ^
+    -I"nbt-aad\milestone-7\src" ^
+    -I"mbedtls\include" ^
+    -c "..\src\android_auto\tron_aa.cpp" -o "obj-tron-aa\tron_aa.o" || (pause & exit /b 1)
+  "%AR%" rcs libtron_aa.a obj-tron-aa\*.o || (pause & exit /b 1)
+)
+
+
+if not exist "libtron_carplay.a" (
+  echo Building tron_carplay...
+  if not exist "obj-carplay" mkdir "obj-carplay"
+  for %%F in (
+    "..\src\carplay\tron_carplay.c"
+    "..\src\carplay\cp_acp.c"
+    "..\src\carplay\cp_usb.c"
+    "..\src\carplay\cp_ncm_stub.c"
+    "..\src\carplay\cp_iap2.c"
+    "..\src\carplay\cp_airplay.c"
+    "..\src\carplay\cp_audio.c"
+    "..\src\carplay\cp_bplist.c"
+    "..\src\carplay\cp_callplan.c"
+    "..\src\carplay\cp_codec.c"
+    "..\src\carplay\cp_crypto.c"
+    "..\src\carplay\cp_input.c"
+    "..\src\carplay\cp_lockdown.c"
+    "..\src\carplay\cp_mic.c"
+    "..\src\carplay\cp_net_posix.c"
+    "..\src\carplay\cp_screen.c"
+    "..\src\carplay\cp_tel.c"
+    "..\src\carplay\cp_util.c"
+  ) do (
+    %CC% -O2 -march=armv7-a -Wall -std=gnu99 ^
+      -I"..\src\carplay" ^
+      -I"..\src\carlife_shim" ^
+      -I"mbedtls\include" ^
+      -I"faad2\include" ^
+      -I"monocypher\src" ^
+      -I"monocypher\src\optional" ^
+      -I"opus\include" ^
+      -c "%%~F" -o "obj-carplay\%%~nF.o" || (pause & exit /b 1)
+  )
+  %AR% rcs libtron_carplay.a obj-carplay\*.o || (pause & exit /b 1)
+)
+
+echo Build carlife_apl...
+cd /d "..\src\carlife_shim"
 set "DEPS=..\..\deps"
 %CC% -O2 -march=armv7-a -Wall -std=gnu99 ^
   -I. ^
-  -I"%DEPS%\mbedtls\include" ^
-  -I"%DEPS%\faad2\include" ^
-  -I"%DEPS%\monocypher\src" ^
-  -I"%DEPS%\monocypher\src\optional" ^
-  -I"%DEPS%\opus\include" ^
-  nbt_carplay.c ^
-  cp_acp.c ^
-  cp_usb.c ^
-  cp_ncm_stub.c ^
-  cp_iap2.c ^
-  cp_airplay.c ^
-  cp_audio.c ^
-  cp_bplist.c ^
-  cp_callplan.c ^
-  cp_codec.c ^
-  cp_crypto.c ^
-  cp_input.c ^
-  cp_lockdown.c ^
-  cp_mic.c ^
-  cp_net_posix.c ^
-  cp_screen.c ^
-  cp_tel.c ^
-  cp_util.c ^
+  carlife_apl.c ^
+  carlife_shim.c ^
+  "%DEPS%\libtron_aa.a" ^
+  "%DEPS%\libtron_carplay.a" ^
+  "%DEPS%\libnbtaad.a" ^
   "%DEPS%\libmbed.a" ^
   "%DEPS%\libfaad.a" ^
   "%DEPS%\libmonocypher.a" ^
   "%DEPS%\libopus.a" ^
-  -o ..\..\build\tron_carplay -ldl -lpthread -lrt -lm
+  -o ..\..\build\carlife_apl -ldl -lpthread -lrt -lm -lstdc++ || (pause & exit /b 1)

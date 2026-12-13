@@ -28,6 +28,8 @@
 #include <unistd.h>
 #include "cp.h"
 
+#include "..\carlife_shim\carlife_shim.h"
+
 static int g_select, g_back, g_home;
 
 static void knob(int x, int y, int wheel)
@@ -42,13 +44,15 @@ static void knob(int x, int y, int wheel)
 
 static void touch(int down, int x, int y)
 {
-    unsigned char r[5];
-    r[0] = (unsigned char)(down ? 1 : 0);
-    r[1] = (unsigned char)(x & 0xff);
-    r[2] = (unsigned char)((x >> 8) & 0xff);
-    r[3] = (unsigned char)(y & 0xff);
-    r[4] = (unsigned char)((y >> 8) & 0xff);
-    airplay_hid(HID_TOUCH, r, 5);
+    unsigned char r[7];
+    r[0] = (unsigned char)(down ? 1 : 0);       /* Tip Switch */
+    r[1] = 0;                                   /* Contact ID = 0 */
+    r[2] = (unsigned char)(x & 0xff);           /* X low */
+    r[3] = (unsigned char)((x >> 8) & 0xff);    /* X high */
+    r[4] = (unsigned char)(y & 0xff);           /* Y low */
+    r[5] = (unsigned char)((y >> 8) & 0xff);    /* Y high */
+    r[6] = (unsigned char)(down ? 1 : 0);       /* Contact Count (1 при касании, 0 при отрыве) */
+    airplay_hid(HID_TOUCH, r, 7);
 }
 
 static void media(unsigned code)
@@ -64,16 +68,7 @@ void input_media_key(unsigned code)   /* cp.h: the media HID now, 1 play, 2 paus
     media(code);
 }
 
-/* the telephony HID: one byte, the index into the descriptor's usages (1 = hook switch, 3 = drop), then 0 */
-static void phone(unsigned code)
-{
-    unsigned char r = (unsigned char)code;
-    airplay_hid(HID_PHONE, &r, 1);
-    r = 0;
-    airplay_hid(HID_PHONE, &r, 1);
-}
-
-static void line(const char* l)
+void carplay_input(const char* l)
 {
     int down, x, y;
     if (sscanf(l, "touch %d %d %d", &down, &x, &y) == 3) {
@@ -83,51 +78,14 @@ static void line(const char* l)
 
     unsigned code;
     int value;
-    if (sscanf(l, "R %u %d", &code, &value) == 2) {
-        if (g_opt.knob_invert)
-            value = -value;
-        while (value) {
-            const int step = value > 127 ? 127 : value < -127 ? -127 : value;
-            knob(0, 0, step);
-            value -= step;
-        }
-        knob(0, 0, 0);
-        return;
-    }
     if (sscanf(l, "K %u %d", &code, &value) != 2)
         return;
-    if (value && (code == 85 || code == 126 || code == 127 || code == 87 || code == 88))
+    if (value && (code == 126 || code == 127 || code == 87 || code == 88))
         audio_key_ms = ms_now();   /* the driver's media key: no more play after a call (cp_audio.c) */
     switch (code) {
-    case 19:
-    case 20:
-    case 21:
-    case 22:
-        if (value) {
-            knob(code == 21 ? -1 : code == 22 ? 1 : 0, code == 19 ? -1 : code == 20 ? 1 : 0, 0);
-            knob(0, 0, 0);
-        }
-        break;
-    case 23:
-        g_select = value != 0;
-        knob(0, 0, 0);
-        break;
     case 4:
         g_back = value != 0;
         knob(0, 0, 0);
-        break;
-    case 3:
-        g_home = value != 0;
-        knob(0, 0, 0);
-        break;
-    case 85:
-        if (value) {
-            media(3);
-            if (audio_playing)   /* this press pauses */
-                audio_media_pause();
-            else
-                audio_media_resume();
-        }
         break;
     case 126:
         if (value) {
@@ -156,99 +114,12 @@ static void line(const char* l)
                 audio_media_skip();
         }
         break;
-    case 84:
+    case 231:
         if (value)
             airplay_siri();
         break;
-    case 65538:   /* NAVIGATION (nbt_knob, "NAV to CarPlay / Android Auto"): the navigation app, requestUI maps: */
-        if (value) {
-            char url[96] = "maps:", b[96];
-            const int k = file_read("/data1/carplay.nav-url", b, sizeof(b) - 1);
-            if (k > 0) {
-                b[k] = 0;
-                b[strcspn(b, "\r\n")] = 0;
-                if (b[0])
-                    snprintf(url, sizeof(url), "%s", b);
-            }
-            airplay_request_ui(url);
-            say("input: NAV: the iPhone asked for %s (requestUI; carplay.nav-url replaces it)", url);
-        }
-        break;
-    case 79:
-        if (value && access("/fs/ram3/nbt-aa-call", F_OK) == 0)
-            say("input: phone button, call %d: the car's telephone has it, iDrive answers / ends it", g_call_status);
-        else if (value) {
-            const int st = g_call_status;
-            /* car 2026-11-27: the hook switch answers a ringing call and resumes a held one, but on an active call
-             * it sometimes ended it and sometimes put it on hold; Drop ends it (and cancels a call being dialled) */
-            if (st == 2 || st == 5) {
-                say("input: phone button, call %d: hook switch", st);
-                phone(1);
-            } else if (st == 1 || st == 3 || st == 4) {
-                say("input: phone button, call %d: drop", st);
-                phone(3);
-            } else
-                say("input: phone button, no call");
-        }
-        break;
+
     default:
         break;
     }
-}
-
-/* A line longer than the buffer (nbt_knob's are under 50 bytes) is skipped up to its end and the lines after it are
- * read as usual (2026-12-03; before, its start was dropped and its tail read as a line of its own), as the GPL fork of
- * this code ("Modified by OrpheeGT") skips an oversized message of its link instead of ending. */
-static void* input_thread(void* arg)
-{
-    char buf[512];
-    unsigned n = 0, skipped = 0;
-    int fd, skipping = 0;
-    (void)arg;
-    /* read and write: the FIFO never reports end of file while nbt_knob is restarted */
-    fd = open(g_opt.input, O_RDWR);
-    if (fd < 0) {
-        say("input: %s: %s (no knob)", g_opt.input, strerror(errno));
-        return 0;
-    }
-    say("input: key lines from %s", g_opt.input);
-    while (!g_stop) {
-        ssize_t r;
-        char *p, *e;
-        if (n >= sizeof(buf) - 1) {   /* no line end in a full buffer: the rest of this line is skipped too */
-            if (!skipping && skipped++ < 5)
-                say("input: a line longer than %u bytes: skipped", (unsigned)sizeof(buf) - 1);
-            skipping = 1;
-            n = 0;
-        }
-        r = read(fd, buf + n, sizeof(buf) - 1 - n);
-        if (r < 0 && errno == EINTR)
-            continue;
-        if (r <= 0)
-            break;
-        n += (unsigned)r;
-        buf[n] = 0;
-        p = buf;
-        while ((e = strchr(p, '\n')) != 0) {
-            *e = 0;
-            if (skipping)   /* the end of the skipped line */
-                skipping = 0;
-            else if (airplay_connected())
-                line(p);
-            p = e + 1;
-        }
-        n = (unsigned)(buf + n - p);
-        memmove(buf, p, n);
-    }
-    close(fd);
-    return 0;
-}
-
-void input_start(void)
-{
-    pthread_t t;
-    if (!g_opt.input || !g_opt.input[0])
-        return;
-    if (!pthread_create(&t, 0, input_thread, 0))
-        pthread_detach(t);
 }

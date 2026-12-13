@@ -1,8 +1,5 @@
 /* cp_ncm_stub.c — заглушка user-space NCM для Linux (usb0 обслуживается ядром f_ncm) */
-#include <stdio.h>
-#include <string.h>
-
-typedef int (*ncm_send_fn)(void* ctx, const unsigned char* block, unsigned n);
+#include "cp.h"
 
 void ncm_pcap(const char *path)
 {
